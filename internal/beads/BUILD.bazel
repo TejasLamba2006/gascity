@@ -198,6 +198,7 @@ go_test(
         "helpers_through_handles_test.go",
         "leg_reads_test.go",
         "leg_test.go",
+        "library_backend_delegated_auth_integration_test.go",
         "list_revision_fidelity_test.go",
         "live_ready_test.go",
         "local_sidecar_test.go",
@@ -376,6 +377,7 @@ go_test(
     # the jobs budget that keeps them apart).
     shard_count = 14,
     deps = [
+        "//internal/bazeltest",
         "//internal/beadmeta",
         "//internal/beads/beadstest",
         "//internal/beads/contract",
@@ -392,11 +394,13 @@ go_test(
         "//internal/telemetry",
         "//internal/testenv",
         "//internal/testutil",
+        "//internal/testutil/bdserve",
         "//test/dolttest",
         "//test/toolhome",
         "@com_github_go_sql_driver_mysql//:mysql",
         "@com_github_steveyegge_beads//:beads",
         "@com_github_steveyegge_beads//backend",
+        "@com_github_steveyegge_beads//backend/http",
         "@com_github_steveyegge_beads//issueops",
         "@com_github_steveyegge_beads//journalops",
         "@io_opentelemetry_go_otel//:otel",
@@ -411,7 +415,6 @@ go_test(
             "//internal/processgroup/processgrouptest",
         ],
         "@rules_go//go/platform:android": [
-            "//internal/bazeltest",
             "//internal/processgroup/processgrouptest",
         ],
         "@rules_go//go/platform:darwin": [
@@ -433,7 +436,6 @@ go_test(
             "//internal/processgroup/processgrouptest",
         ],
         "@rules_go//go/platform:linux": [
-            "//internal/bazeltest",
             "//internal/processgroup/processgrouptest",
         ],
         "@rules_go//go/platform:netbsd": [

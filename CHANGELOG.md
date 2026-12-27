@@ -1688,6 +1688,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A pending bd schema migration is named on proxied scopes too.** gc start,
+  gc reload and gc doctor's bd-schema check now read a proxied-server scope
+  (the default for a new city) through its live proxy, never starting one, and
+  gc doctor names a proxied scope it cannot read and why. When bd refuses to
+  open a database without consent to migrate it, gc's error keeps bd's text
+  and adds the scope and the command to run. The command every notice names is
+  now the pinned bd's own `bd migrate schema`, run in the scope's directory
+  with `BEADS_DIR` set, instead of `gc bd ... migrate schema`;
+  `beads.migrate_command` still overrides it.
+
 - **gc sends no revision-fenced writes to a `bd connect` (http) scope through
   the bd CLI.** bd parses `--if-revision` on such a scope too, so gc treated the
   store as offering conditional writes. A Beads Cloud cell does not serve the

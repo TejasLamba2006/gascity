@@ -75,7 +75,7 @@ func plainReadsOf(s *narrowingStore) (plain int) {
 // probed even though the first hit had already decided the answer.
 func TestReadRelicProbesStopAtTheFirstHeldID(t *testing.T) {
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	const relics = maxRelicProbes // within the cap, so the probes run
+	const relics = 32
 	workRows := bindingRows("w", relics, base, func(b *beads.Bead) { b.Assignee = "someone" })
 	graphRows := bindingRows("w", relics, base)
 
@@ -102,14 +102,15 @@ func TestReadRelicProbesStopAtTheFirstHeldID(t *testing.T) {
 	}
 }
 
-// TestReadRelicProbesPastTheCapReadPlain pins the cap. A binding serving more
-// work-shaped rows than maxRelicProbes would cost more point reads than the
-// plain read they exist to avoid, so the read goes plain without probing, and
-// the answer is still the plain one.
-func TestReadRelicProbesPastTheCapReadPlain(t *testing.T) {
+// TestReadRelicProbesAreNotCapped pins that a large probe set with no held id
+// keeps the narrowed answer: every probe runs and misses, and no leg is read
+// plain. Going plain past some count would trade those point reads for a whole,
+// unlimited ready read of every leg, which the in-process http lane can refuse
+// outright past the client's unlimited-read cap.
+func TestReadRelicProbesAreNotCapped(t *testing.T) {
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	workRows := bindingRows("w", 5, base)
-	graphRows := bindingRows("g", maxRelicProbes+1, base)
+	graphRows := bindingRows("g", 40, base)
 
 	work, graph := newGettingStore(workRows...), newNarrowingStore(graphRows...)
 	legs := []Leg{testLeg("city", work), {Label: "graph", Store: graph, ClassBinding: true}}
@@ -122,18 +123,55 @@ func TestReadRelicProbesPastTheCapReadPlain(t *testing.T) {
 	if want := plainReference(t, workRows, graphRows, q); !reflect.DeepEqual(got, want) {
 		t.Fatalf("answer = %+v\nwant the plain answer %+v", got, want)
 	}
-	if gets := work.gets.Load(); gets != 0 {
-		t.Fatalf("relic probes made %d point reads past the cap; want 0", gets)
+	if gets := work.gets.Load(); gets != int64(len(graphRows)) {
+		t.Fatalf("relic probes made %d point reads; want one per served binding row (%d)", gets, len(graphRows))
 	}
-	if plain := plainReadsOf(work.narrowingStore); plain == 0 {
-		t.Fatal("a probe set past the cap did not send the read plain")
+	if plain := plainReadsOf(work.narrowingStore); plain != 0 {
+		t.Fatalf("the work leg was read plain %d times; clean probes keep the narrowed answer", plain)
 	}
 }
 
-// TestReadRelicProbesWithinTheCapKeepTheNarrowedAnswer is the control: a
-// binding serving a few work-shaped rows no earlier leg holds is probed once
-// per row and keeps the narrowed answer, with no plain read.
-func TestReadRelicProbesWithinTheCapKeepTheNarrowedAnswer(t *testing.T) {
+// failingGetStore is a gettingStore whose point reads fail with an error that
+// is not a miss: a leg that cannot say whether it holds an id.
+type failingGetStore struct{ *gettingStore }
+
+func (s failingGetStore) Get(id string) (beads.Bead, error) {
+	s.gets.Add(1)
+	return beads.Bead{}, fmt.Errorf("getting %s: store unavailable", id)
+}
+
+// TestReadRelicProbeThatCannotSayCountsAsHeld pins that a probe whose leg
+// cannot say whether it holds the id (an error that is not a miss) counts as
+// held: the read goes plain, and the probes after it are skipped.
+func TestReadRelicProbeThatCannotSayCountsAsHeld(t *testing.T) {
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	workRows := bindingRows("w", 5, base)
+	graphRows := bindingRows("g", 32, base)
+
+	work := failingGetStore{newGettingStore(workRows...)}
+	graph := newNarrowingStore(graphRows...)
+	legs := []Leg{testLeg("city", work), {Label: "graph", Store: graph, ClassBinding: true}}
+
+	q := Query{Unassigned: true}
+	got, err := Read(legs, q)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if want := plainReference(t, workRows, graphRows, q); !reflect.DeepEqual(got, want) {
+		t.Fatalf("answer = %+v\nwant the plain answer %+v", got, want)
+	}
+	if plain := plainReadsOf(work.narrowingStore); plain == 0 {
+		t.Fatal("a probe that could not say did not send the read plain")
+	}
+	if gets := work.gets.Load(); gets == 0 || gets > LegFanOut {
+		t.Fatalf("relic probes made %d point reads; want at least one and at most the %d in flight when the first could not say", gets, LegFanOut)
+	}
+}
+
+// TestReadRelicProbesKeepTheNarrowedAnswerWhenNoLegHoldsTheRows is the
+// control: a binding serving a few work-shaped rows no earlier leg holds is
+// probed once per row and keeps the narrowed answer, with no plain read.
+func TestReadRelicProbesKeepTheNarrowedAnswerWhenNoLegHoldsTheRows(t *testing.T) {
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	workRows := bindingRows("w", 5, base)
 	graphRows := bindingRows("g", 3, base)

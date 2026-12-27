@@ -68,7 +68,8 @@ import (
 //     bound it falls past) and serve the binding's. So when the binding serves
 //     a row of the answer under a work-shaped id, the earlier legs are asked
 //     whether they hold it, and if one does, or cannot say, the answer is read
-//     again without any narrowing (readNarrowed).
+//     again without any narrowing (readNarrowed). The first such answer stops
+//     the asking (narrowedAnswerIsExact).
 //   - It can count the binding's relic toward the binding's bound and then
 //     drop the relic for the work store's copy in the merge, ending the
 //     binding's read before rows of its own the answer needs. So a relic never
@@ -188,10 +189,9 @@ func predicatesPushed(q beads.ReadyQuery) bool {
 // prefix shadows a reserved one: boundedRead counts only the rows mergeKeeps
 // trusts (Co-resident ids above).
 //
-// The probes stop at the first held id, and an answer needing more than
-// maxRelicProbes of them is not probed at all: it is read again with plain,
-// as a hit would be. So past the cap the answer is plain's, and fails if the
-// plain read fails, where clean probes would have kept the narrowed one.
+// The probes stop at the first held id. They are not capped: a plain read is
+// a whole, unlimited ready read of every leg, so only a held or unknown id
+// sends the read there.
 func readNarrowed(ctx context.Context, legs []Leg, c compiled, narrowed, plain legRead) ([]beads.Bead, map[string]int, error) {
 	results := readLegs(ctx, legs, narrowed)
 	if err := firstLegError(legs, results); err != nil {
@@ -259,21 +259,6 @@ func boundedRead(c compiled, q beads.ReadyQuery, order beads.ReadyOrder, cs *cro
 	}
 }
 
-// maxRelicProbes bounds how many probes narrowedAnswerIsExact runs to prove a
-// narrowed answer exact before it gives up and lets readNarrowed read plain. It
-// counts probes, not subprocesses: each probe is one Get against an earlier
-// leg, and on a bd-backed leg a Get that misses is two bd subprocesses (`bd
-// show`, then the wisp-tier `bd query` fallback), so the cap allows up to
-// twice as many forks. The probe set is answer rows times earlier legs, so a
-// binding serving many work-shaped rows to a city with several rigs would
-// otherwise spend far more reads proving the narrowed answer than one plain
-// read per leg costs. Past the cap the plain read is the cheaper way to the
-// same answer: it is the answer the probes would fall back to if any one of
-// them hit, and the authority the narrowed read only approximates. It is a
-// fixed cost bound, deliberately not derived from LegFanOut, which sets only
-// how many probes run at once.
-const maxRelicProbes = 32
-
 // narrowedAnswerIsExact reports whether a narrowed read's answer is the plain
 // read's: true unless a row the answer takes from a class binding, under an id
 // outside the binding's reserved namespaces, is also held by an earlier leg. A
@@ -282,8 +267,10 @@ const maxRelicProbes = 32
 //
 // One held id settles the answer (it is not exact), so the probes stop at the
 // first one: a probe that starts after another has found its id held skips its
-// read. A probe set larger than maxRelicProbes is not run at all and counts as
-// not exact.
+// read. The probe set is not capped: going plain instead would trade point
+// reads for a whole, unlimited ready read of every leg, which costs more rows
+// and bytes, and on the in-process http lane can be refused outright past the
+// client's unlimited-read cap.
 func narrowedAnswerIsExact(ctx context.Context, legs []Leg, c compiled, items []beads.Bead, owners map[string]int) bool {
 	answer := c.filter(items)
 	c.order(answer)
@@ -304,9 +291,8 @@ func narrowedAnswerIsExact(ctx context.Context, legs []Leg, c compiled, items []
 			probes = append(probes, probe{leg: i, id: row.ID})
 		}
 	}
-	if len(probes) > maxRelicProbes {
-		return false
-	}
+	// held is shared across the probes, unlike fanout.Bounded's usual
+	// own-index writes: it is an atomic, and every probe only ever sets it.
 	var held atomic.Bool
 	fanout.Bounded(len(probes), LegFanOut, func(i int) {
 		if held.Load() {
